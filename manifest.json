@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "YouTube Pinner",
+  "version": "1.0.0",
+  "description": "Pin YouTube videos so they always show at the top of your home page.",
+  "permissions": ["storage"],
+  "host_permissions": ["https://www.youtube.com/*"],
+  "action": {
+    "default_title": "YouTube Pinner",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.youtube.com/*"],
+      "js": ["storage.js", "content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle"
+    }
+  ]
+}
