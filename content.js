@@ -1,6 +1,8 @@
 // YouTube Pinner — content script.
 // 1) Adds a pin button to every video thumbnail and to the watch page.
-// 2) Renders a "Pinned" shelf at the top of the YouTube home page.
+// 2) Renders a draggable "Pinned" shelf at the top of the YouTube home page.
+// 3) Tracks watch progress of pinned videos (optionally auto-unpins when done).
+// 4) Optionally hides pinned videos from the regular home feed.
 
 (() => {
   const PIN_ICON = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M16 9V4h1a1 1 0 0 0 0-2H7a1 1 0 0 0 0 2h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"/></svg>`;
@@ -16,6 +18,10 @@
   ].join(",");
 
   let pinnedIds = new Set();
+  let settings = { ...YTP.DEFAULT_SETTINGS };
+  let progress = {};
+
+  const isHome = () => location.pathname === "/";
 
   // ---------- Metadata extraction ----------
 
@@ -48,12 +54,13 @@
     };
   }
 
-  // ---------- Pin buttons on thumbnails ----------
+  // ---------- Pin buttons ----------
 
   function makePinButton(getVideo, extraClass = "") {
     const btn = document.createElement("button");
     btn.className = `ytp-pin-btn ${extraClass}`.trim();
     btn.type = "button";
+    btn.draggable = false;
     btn.innerHTML = PIN_ICON;
     btn.addEventListener(
       "click",
@@ -77,6 +84,8 @@
   }
 
   function decorateThumbnails() {
+    const hide = settings.hideInFeed && isHome();
+
     for (const item of document.querySelectorAll(ITEM_SELECTOR)) {
       if (item.closest("#ytp-shelf")) continue;
       // Nested lockups inside a rich item would get two buttons; skip inner one.
@@ -84,7 +93,13 @@
 
       const link = item.querySelector('a[href*="/watch?v="]');
       const id = link && YTP.videoIdFromUrl(link.href);
-      if (!id) continue;
+      if (!id) {
+        item.classList.remove("ytp-hidden");
+        continue;
+      }
+
+      // Hide pinned videos from the regular home feed (they're already in the shelf).
+      item.classList.toggle("ytp-hidden", hide && pinnedIds.has(id));
 
       // Thumbnail element to anchor the button on.
       const thumb =
@@ -92,7 +107,8 @@
         link;
 
       let btn = thumb.querySelector(":scope > .ytp-pin-btn");
-      // YouTube recycles item elements, so the id can change under us.
+      // YouTube recycles item elements, so the id can change under us —
+      // the button resolves the video at click time.
       if (!btn) {
         thumb.classList.add("ytp-thumb-host");
         btn = makePinButton(() => {
@@ -106,8 +122,6 @@
       updateButtonState(btn, id);
     }
   }
-
-  // ---------- Pin button on watch page ----------
 
   function decorateWatchPage() {
     if (location.pathname !== "/watch") return;
@@ -130,6 +144,47 @@
     if (label.textContent !== text) label.textContent = text;
   }
 
+  // ---------- Watch progress tracking ----------
+
+  const trackedVideos = new WeakSet();
+  const lastFraction = {}; // per video id, this page session only
+  let lastSaveAt = 0;
+
+  function trackPlayer() {
+    if (location.pathname !== "/watch") return;
+    const video = document.querySelector("#movie_player video.html5-main-video, #movie_player video");
+    if (!video || trackedVideos.has(video)) return;
+    trackedVideos.add(video);
+
+    const onTick = async (ended) => {
+      const id = YTP.videoIdFromUrl(location.href);
+      const player = document.getElementById("movie_player");
+      if (!id || !video.duration || player?.classList.contains("ad-showing")) return;
+
+      const fraction = ended ? 1 : video.currentTime / video.duration;
+      const prev = lastFraction[id] ?? 0;
+      lastFraction[id] = fraction;
+      if (!pinnedIds.has(id)) return;
+
+      const crossed = prev < YTP.WATCHED_AT && fraction >= YTP.WATCHED_AT;
+      const now = Date.now();
+      if (!crossed && now - lastSaveAt < 10000) return; // throttle writes
+      lastSaveAt = now;
+      await YTP.setProgress(id, fraction);
+
+      // Only auto-unpin when the user actually finishes it in this session,
+      // not when they pin a video that's already near the end.
+      if (crossed && settings.autoUnpin) await YTP.removePin(id);
+    };
+
+    video.addEventListener("timeupdate", () => onTick(false));
+    video.addEventListener("ended", () => onTick(true));
+    video.addEventListener("pause", () => {
+      lastSaveAt = 0; // save on pause so progress isn't lost
+      onTick(false);
+    });
+  }
+
   // ---------- Pinned shelf on the home page ----------
 
   let shelfRender = null;
@@ -140,10 +195,9 @@
   }
 
   async function doRenderShelf() {
-    const isHome = location.pathname === "/";
     let shelf = document.getElementById("ytp-shelf");
 
-    if (!isHome) {
+    if (!isHome()) {
       shelf?.remove();
       return;
     }
@@ -170,6 +224,7 @@
     shelf.innerHTML = `
       <div class="ytp-shelf-header">
         <h2>${PIN_ICON}<span>Pinned</span><span class="ytp-count">${pins.length}</span></h2>
+        <span class="ytp-hint">Drag to reorder</span>
         <button type="button" class="ytp-toggle">${ytpCollapsed ? "Show" : "Hide"}</button>
       </div>
       <div class="ytp-grid"></div>`;
@@ -179,36 +234,104 @@
     });
 
     const gridEl = shelf.querySelector(".ytp-grid");
-    for (const p of pins) {
-      const card = document.createElement("div");
-      card.className = "ytp-card";
-      card.innerHTML = `
-        <a class="ytp-card-thumb" href="/watch?v=${encodeURIComponent(p.id)}">
-          <img loading="lazy" alt="">
-        </a>
-        <div class="ytp-card-body">
-          <a class="ytp-card-title" href="/watch?v=${encodeURIComponent(p.id)}"></a>
-          <div class="ytp-card-channel"></div>
-        </div>`;
-      card.querySelector("img").src = p.thumb || YTP.thumb(p.id);
-      const title = card.querySelector(".ytp-card-title");
-      title.textContent = p.title;
-      title.title = p.title;
-      card.querySelector(".ytp-card-channel").textContent = p.channel || "";
+    for (const p of pins) gridEl.appendChild(makeCard(p));
+    enableDragReorder(gridEl);
+  }
 
-      const unpin = makePinButton(() => p);
-      updateButtonState(unpin, p.id);
-      card.querySelector(".ytp-card-thumb").appendChild(unpin);
-      gridEl.appendChild(card);
+  function makeCard(p) {
+    const href = `/watch?v=${encodeURIComponent(p.id)}`;
+    const card = document.createElement("div");
+    card.className = "ytp-card";
+    card.draggable = true;
+    card.dataset.videoId = p.id;
+    card.innerHTML = `
+      <a class="ytp-card-thumb" href="${href}" draggable="false">
+        <img loading="lazy" alt="" draggable="false">
+      </a>
+      <div class="ytp-card-body">
+        <a class="ytp-card-title" href="${href}" draggable="false"></a>
+        <div class="ytp-card-channel"></div>
+      </div>`;
+    card.querySelector("img").src = p.thumb || YTP.thumb(p.id);
+    const title = card.querySelector(".ytp-card-title");
+    title.textContent = p.title;
+    title.title = p.title;
+    card.querySelector(".ytp-card-channel").textContent = p.channel || "";
+
+    const thumb = card.querySelector(".ytp-card-thumb");
+    const frac = progress[p.id] || 0;
+    if (frac >= YTP.WATCHED_AT) {
+      card.classList.add("ytp-watched");
+      thumb.insertAdjacentHTML("beforeend", `<span class="ytp-badge">Watched</span>`);
     }
+    if (frac > 0.01) {
+      const bar = document.createElement("div");
+      bar.className = "ytp-progress";
+      bar.innerHTML = `<div style="width:${Math.min(100, frac * 100).toFixed(1)}%"></div>`;
+      thumb.appendChild(bar);
+    }
+
+    const unpin = makePinButton(() => p);
+    updateButtonState(unpin, p.id);
+    thumb.appendChild(unpin);
+    return card;
+  }
+
+  function enableDragReorder(gridEl) {
+    let dragged = null;
+
+    const clearMarkers = () =>
+      gridEl.querySelectorAll(".ytp-drop-before, .ytp-drop-after").forEach((el) =>
+        el.classList.remove("ytp-drop-before", "ytp-drop-after")
+      );
+
+    gridEl.addEventListener("dragstart", (e) => {
+      dragged = e.target.closest?.(".ytp-card");
+      if (!dragged) return;
+      dragged.classList.add("ytp-dragging");
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", dragged.dataset.videoId);
+    });
+
+    gridEl.addEventListener("dragover", (e) => {
+      const target = e.target.closest?.(".ytp-card");
+      if (!dragged || !target || target === dragged) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+      const r = target.getBoundingClientRect();
+      const after = e.clientX > r.left + r.width / 2;
+      clearMarkers();
+      target.classList.add(after ? "ytp-drop-after" : "ytp-drop-before");
+    });
+
+    gridEl.addEventListener("drop", async (e) => {
+      const target = e.target.closest?.(".ytp-card");
+      if (!dragged || !target || target === dragged) return;
+      e.preventDefault();
+      const after = target.classList.contains("ytp-drop-after");
+      clearMarkers();
+      target[after ? "after" : "before"](dragged);
+      const ids = [...gridEl.querySelectorAll(".ytp-card")].map((c) => c.dataset.videoId);
+      await YTP.reorder(ids);
+    });
+
+    gridEl.addEventListener("dragend", () => {
+      dragged?.classList.remove("ytp-dragging");
+      dragged = null;
+      clearMarkers();
+    });
   }
 
   // ---------- Wiring ----------
 
   async function refreshAll() {
-    pinnedIds = new Set((await YTP.getPins()).map((p) => p.id));
+    const [pins, s, prog] = await Promise.all([YTP.getPins(), YTP.getSettings(), YTP.getProgress()]);
+    pinnedIds = new Set(pins.map((p) => p.id));
+    settings = s;
+    progress = prog;
     decorateThumbnails();
     decorateWatchPage();
+    trackPlayer();
     await renderShelf();
   }
 
@@ -220,14 +343,21 @@
       scheduled = false;
       decorateThumbnails();
       decorateWatchPage();
-      if (location.pathname === "/" && !document.getElementById("ytp-shelf") && pinnedIds.size) renderShelf();
+      trackPlayer();
+      if (isHome() && !document.getElementById("ytp-shelf") && pinnedIds.size) renderShelf();
     }, 300);
   }
 
   new MutationObserver(scheduleDecorate).observe(document.body, { childList: true, subtree: true });
   document.addEventListener("yt-navigate-finish", refreshAll); // YouTube SPA navigation
+
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && (changes.pins || changes.ytpCollapsed)) refreshAll();
+    const keys = Object.keys(changes);
+    const relevant =
+      area === "sync"
+        ? keys.some((k) => k === YTP.ORDER_KEY || k === YTP.SETTINGS_KEY || k.startsWith(YTP.PIN_PREFIX))
+        : keys.includes("ytpCollapsed") || (keys.includes(YTP.PROGRESS_KEY) && isHome());
+    if (relevant) refreshAll();
   });
 
   refreshAll();

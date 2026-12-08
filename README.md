@@ -7,8 +7,14 @@ A Chrome extension that lets you pin YouTube videos so they always show at the *
 - **Pin from any thumbnail**: hover a video on the home page, search results, sidebar or a channel page and click the pin button.
 - **Pin from the watch page**: a "Pin" button next to Like / Share.
 - **Pinned shelf**: your pinned videos appear in a "Pinned" row above the recommendations. You can collapse it.
+- **Drag-and-drop reordering**: drag cards in the Pinned row to change their order.
+- **Sync across devices**: pins and settings sync through your Google account (`chrome.storage.sync`), with no server involved.
+- **Watch progress**: pinned cards show a progress bar and a "Watched" badge once you've seen 90% of a video.
+- **Auto-unpin (optional)**: automatically removes a pin when you finish watching it.
+- **Hide from feed (optional)**: hides pinned videos from the regular home feed so they don't show up twice.
+- **Export / import**: back up your pins to a JSON file or restore them on another browser.
 - **Manage pins from the popup**: reorder pins, unpin them, or paste a YouTube link to pin it directly.
-- **Private**: pins are stored locally in your browser (`chrome.storage.local`). Nothing is sent anywhere.
+- **Private**: no external servers. Pins live in your browser's storage (synced by Chrome if you're signed in).
 - Works with YouTube's light and dark themes.
 
 ## Install (developer mode)
@@ -27,8 +33,8 @@ A Chrome extension that lets you pin YouTube videos so they always show at the *
 ```
 youtube-pinner/
 ├── manifest.json   # Extension config (Manifest V3)
-├── storage.js      # Pin storage helpers (shared)
-├── content.js      # Pin buttons + home page "Pinned" shelf
+├── storage.js      # Pin storage (sync), settings, progress, export/import
+├── content.js      # Pin buttons, home page shelf, drag & drop, progress tracking
 ├── content.css     # Styles injected into YouTube
 ├── popup.html      # Toolbar popup UI
 └── popup.js        # Popup logic (list, reorder, add by link)
@@ -36,10 +42,8 @@ youtube-pinner/
 
 ## Ideas / roadmap
 
-- Sync pins across devices (`chrome.storage.sync`)
 - Pin folders / tags
-- Drag-and-drop reordering
-- Option to hide pinned videos from the normal feed to avoid duplicates
+- Keyboard shortcut to pin the current video
 
 ## License
 
