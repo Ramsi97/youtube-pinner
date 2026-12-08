@@ -37,7 +37,7 @@ youtube-pinner/
 ├── content.js      # Pin buttons, home page shelf, drag & drop, progress tracking
 ├── content.css     # Styles injected into YouTube
 ├── popup.html      # Toolbar popup UI
-└── popup.js        # Popup logic (list, reorder, add by link)
+└── popup.js        # Popup logic (list, reorder, add by link, settings, backup)
 ```
 
 ## Ideas / roadmap
